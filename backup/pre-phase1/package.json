@@ -1,0 +1,9 @@
+{
+  "name": "open-loop",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "npx serve -l 4173 .",
+    "start": "npx serve -l 4173 ."
+  }
+}

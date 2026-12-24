@@ -1,0 +1,119 @@
+/**
+ * OPEN LOOP — Google Apps Script Backend Template (NOT YET DEPLOYED)
+ *
+ * Deployment steps are documented in backend/google-apps-script/README.md.
+ * Store ALL secrets inside Script Properties (PropertiesService), NEVER in
+ * Google Sheets cells or frontend JavaScript:
+ *   - SPREADSHEET_ID
+ *   - DRIVE_UPLOAD_FOLDER_ID
+ *   - PAYPAL_CLIENT_ID
+ *   - PAYPAL_CLIENT_SECRET
+ *   - PAYPAL_WEBHOOK_ID
+ *   - PAYPAL_ENV ("sandbox" | "live")
+ *   - TOKEN_SECRET (random 64-byte string)
+ *   - ALLOWED_ORIGIN
+ */
+
+function getProp_(key) {
+  return PropertiesService.getScriptProperties().getProperty(key) || "";
+}
+
+function jsonResponse_(payload) {
+  return ContentService
+    .createTextOutput(JSON.stringify(payload))
+    .setMimeType(ContentService.MimeType.JSON);
+}
+
+function doPost(e) {
+  try {
+    var body = JSON.parse((e && e.postData && e.postData.contents) || "{}");
+    var action = String(body.action || "");
+    var payload = body.payload || {};
+    var sessionToken = String(body.sessionToken || "");
+
+    // TODO: Verify signed sessionToken against Sessions sheet & check user status !== "Suspended".
+    // TODO: Enforce role-based permissions server-side for every admin/finance/support action.
+    switch (action) {
+      case "ping":
+        return jsonResponse_({ ok: true, result: { service: "open-loop-gas", mode: getProp_("PAYPAL_ENV") || "unconfigured" } });
+
+      case "auth.register":
+      case "auth.login":
+      case "auth.logout":
+      case "auth.verifyEmail":
+      case "auth.requestPasswordReset":
+        return jsonResponse_({ ok: false, code: "NOT_IMPLEMENTED", error: "Implement server-side auth & MailApp dispatch before public launch." });
+
+      case "drive.uploadImage":
+        return jsonResponse_({ ok: handleDriveUpload_(payload, sessionToken) });
+
+      case "payments.checkContactAccess":
+        return jsonResponse_({ ok: false, code: "NOT_IMPLEMENTED", error: "Implement server-side contact-access gate reading PlatformConfig sheet." });
+
+      case "payments.paypal.createOrder":
+        return jsonResponse_({ ok: false, code: "PAYPAL_NOT_CONFIGURED", error: "Add PAYPAL_CLIENT_ID and PAYPAL_CLIENT_SECRET to Script Properties." });
+
+      case "payments.paypal.captureOrder":
+        return jsonResponse_({ ok: false, code: "PAYPAL_NOT_CONFIGURED", error: "Always capture & verify via PayPal REST API server-side before granting access." });
+
+      default:
+        return jsonResponse_({ ok: false, code: "UNKNOWN_ACTION", error: "Unknown action: " + action });
+    }
+  } catch (err) {
+    return jsonResponse_({ ok: false, code: "SERVER_ERROR", error: String(err && err.message || err) });
+  }
+}
+
+/**
+ * Example Google Drive upload helper (validate MIME type, byte limit, and ownership
+ * before writing files).
+ */
+function handleDriveUpload_(payload, sessionToken) {
+  if (!sessionToken) throw new Error("Authentication required.");
+  var allowedTypes = ["image/jpeg", "image/png", "image/webp"];
+  if (allowedTypes.indexOf(payload.mimeType) === -1) {
+    throw new Error("Unsupported image type.");
+  }
+  var folderId = getProp_("DRIVE_UPLOAD_FOLDER_ID");
+  if (!folderId) throw new Error("DRIVE_UPLOAD_FOLDER_ID is not configured.");
+  var bytes = Utilities.base64Decode(String(payload.base64 || ""));
+  if (bytes.length > 2000000) throw new Error("File exceeds 2 MB limit.");
+  var blob = Utilities.newBlob(bytes, payload.mimeType, String(payload.fileName || "upload.jpg"));
+  var file = DriveApp.getFolderById(folderId).createFile(blob);
+  return { fileId: file.getId(), url: file.getUrl() };
+}
+
+/**
+ * One-time helper to create all canonical OPEN LOOP sheets with headers.
+ * Run manually from the Apps Script editor after setting SPREADSHEET_ID.
+ */
+function setupSheets() {
+  var ss = SpreadsheetApp.openById(getProp_("SPREADSHEET_ID"));
+  var tables = {
+    Users: ["id","name","email","emailVerified","phone","city","country","role","departmentId","permissionsJson","status","avatarUrlOrDriveId","passwordHashJson","passwordResetRequestedAt","lastLoginAt","createdAt","updatedAt","suspendedReason"],
+    Properties: ["id","landlordId","landlordName","phone","country","city","community","street","type","availableRooms","bedrooms","bathrooms","price","currency","water","electricity","wifi","student","parking","status","description","imagesJson","driveFolderId","rating","flagged","flagReasonsJson","publishedAt","updatedAt"],
+    Services: ["id","userId","providerName","phone","serviceType","subServicesJson","preferredGender","country","city","community","price","currency","description","status","rating","publishedAt","updatedAt"],
+    Enquiries: ["id","type","propertyId","serviceId","recipientUserId","senderUserId","senderName","senderPhone","message","accessGrantId","status","createdAt"],
+    Notifications: ["id","userId","category","title","message","linkRoute","read","createdAt"],
+    Payments: ["id","transactionRef","idempotencyKey","userId","actionType","resourceId","amount","currency","provider","providerOrderId","providerCaptureId","status","verifiedServerSide","accessGranted","notes","createdAt","verifiedAt"],
+    Refunds: ["id","refundRef","paymentId","transactionRef","userId","amount","currency","reason","status","providerRefundId","processedBy","createdAt","updatedAt"],
+    PaymentDisputes: ["id","paymentId","transactionRef","userId","reason","evidenceNotes","status","assignedAdminId","resolution","createdAt","updatedAt"],
+    SupportTickets: ["id","ticketNumber","userId","userName","userEmail","subject","category","description","priority","status","assignedAdminId","responsesJson","createdAt","updatedAt"],
+    Subscriptions: ["id","userId","planName","role","price","currency","billingCycle","status","startedAt","renewsAt","updatedAt"],
+    BankingConfigurations: ["id","label","bankName","accountHolder","accountNumber","currency","swiftBic","branchInfo","transferInstructions","active","updatedBy","updatedAt"],
+    Departments: ["id","name","description","defaultPermissionsJson","createdAt"],
+    AuditLogs: ["id","actorUserId","actorName","actorRole","action","targetType","targetId","summary","metadataJson","createdAt"],
+    PlatformConfig: ["key","valueJson","updatedBy","updatedAt"],
+    SavedProperties: ["id","userId","propertyId","createdAt"],
+    PropertyViews: ["id","propertyId","viewerUserId","viewedAt"],
+    AccountReports: ["id","reporterUserId","targetType","targetId","reason","details","status","reviewedBy","resolution","createdAt","updatedAt"],
+    Sessions: ["id","userId","tokenHash","createdAt","expiresAt","revokedAt","userAgent"]
+  };
+
+  Object.keys(tables).forEach(function(name) {
+    var sheet = ss.getSheetByName(name) || ss.insertSheet(name);
+    if (sheet.getLastRow() === 0) {
+      sheet.appendRow(tables[name]);
+    }
+  });
+}
